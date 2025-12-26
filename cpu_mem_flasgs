@@ -1,0 +1,75 @@
+#!/bin/bash
+
+ps -eo pid,ppid,user,%mem,%cpu,time,lstart,nlwp,cmd,comm,rss --sort=-%mem | head -30 | awk '
+
+BEGIN {
+    # Definição das cores ANSI para destaque
+    GREEN="\033[32m"; RED="\033[31m"; YELLOW="\033[33m"; RESET="\033[0m";
+    
+	# Cabeçalho da tabela
+    # %-5s   → string alinhada à esquerda, largura 5
+    # %-8s   → string alinhada à esquerda, largura 8
+    # Espaços extras entre algumas colunas para melhor leitura
+    printf "%-5s %-5s %-8s %-5s %-5s      %-15s      %-22s      %-16s%-4s %-5s    %-20s %s\n",
+           "PID","PPID","USER","%MEM","%CPU","CPU-TIME","START","ELAPSED","THR","SWAP(MB)","CMD [PROC]","FLAG"
+}
+NR>1 {
+    
+	# --- Monta a data/hora de início do processo ---
+    start=$7" "$8" "$9" "$10" "$11
+    
+	# --- Pega timestamp atual ---
+    "date +%s" | getline now
+    
+	# --- Converte a data de início para timestamp ---
+    cmd_start="date -d \"" start "\" +%s"; cmd_start | getline start_sec; close(cmd_start)
+    
+	# --- Calcula tempo decorrido ---
+    elapsed_sec = now - start_sec
+    days=int(elapsed_sec/86400); hours=int((elapsed_sec%86400)/3600)
+    mins=int((elapsed_sec%3600)/60); secs=int(elapsed_sec%60)
+    elapsed_fmt=sprintf("%3dd %2dh %2dm %2ds", days, hours, mins, secs)  # Formato: 3d 2h 2m 2s
+    
+	# --- Formata CPU-TIME ---
+    cputime=$6
+    split(cputime,tms,"-|:")  # Divide por "-" ou ":" para obter dias, horas, minutos, segundos
+    if(length(tms)==4){cd=tms[1]; ch=tms[2]; cm=tms[3]; cs=tms[4]}
+    else if(length(tms)==3){cd=0; ch=tms[1]; cm=tms[2]; cs=tms[3]}
+    else if(length(tms)==2){cd=0; ch=0; cm=tms[1]; cs=tms[2]}
+    else{cd=0; ch=0; cm=0; cs=tms[1]}
+    cpu_fmt=sprintf("%3dd %2dh %2dm %2ds", cd, ch, cm, cs)
+    
+	# --- Monta o comando do processo (CMD) ---
+    cmd=""
+    for(i=12;i<=NF-2;i++) cmd=cmd $i " "  # junta todos os campos do comando completo
+    if(length(cmd)>27) cmd=substr(cmd,1,24)"..."  # corta se for muito longo
+    
+	# --- Nome resumido do processo (PROC) ---
+    proc="[" $(NF-1) "]"; if(length(proc)>7) proc=substr(proc,1,7)
+    cmd_proc=sprintf("%-28s %-7s", cmd, proc)  # Combina CMD + PROC com largura fixa
+    
+	# --- Threads e Swap ---
+    threads=$8
+    swap_mb=$13/1024        # Converte de KB para MB
+    swap_fmt=sprintf("%7.1f", swap_mb)
+    
+	# --- Define FLAGs de alerta e cores ---
+    flag=""; color=""
+    if($4>5.0 && $5>20.0){ flag="GARGALO"; color=GREEN }        # Alto consumo MEM + CPU
+    else if($4>5.0){ flag="MEM"; color=YELLOW }                 # Alto consumo MEM
+    else if($5>20.0){ flag="CPU"; color=RED }                   # Alto consumo CPU
+    else if(days>30){ flag="LONG"; color=YELLOW }              # Processo longo (>30 dias)
+    else if($(NF-1) ~ /java|zeek|fluent-bit|python/){ flag="I/O"; color=YELLOW }  # Processos I/O específicos
+    
+	# --- Monta a linha final ---
+    
+	# %-5s, %-8s, etc → formatação/alinhamento de colunas
+    
+	# 4 espaços entre SWAP e CMD; FLAG logo após CMD
+    line=sprintf("%-5s %-5s %-8s %-5.1f %-5.1f  %-15s  %-22s  %-16s %-4s %3s %s   %s",
+                 $1,$2,$3,$4,$5,cpu_fmt,start,elapsed_fmt,threads,swap_fmt,cmd_proc,flag)
+    
+	# --- Imprime linha colorida se FLAG definida ---
+    if(color!="") print color line RESET
+    else print line
+}'
